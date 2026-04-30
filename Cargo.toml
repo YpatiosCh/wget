@@ -1,0 +1,3 @@
+[workspace]
+members = ["wget", "wget-lib"]
+resolver = "2"
