@@ -26,7 +26,7 @@ use crate::error::WgetError;
 /// On success prints the audit-spec output to stdout. On a non-success final
 /// HTTP status, returns `WgetError::HttpStatus` so the caller can render the
 /// stderr message and exit non-zero.
-pub async fn download(url: &str, cfg: &Config) -> Result<(), WgetError> {
+pub async fn download(url: &Url, cfg: &Config) -> Result<(), WgetError> {
     // ---- start-line ----
     println!("start at {}", current_timestamp());
 
@@ -40,7 +40,7 @@ pub async fn download(url: &str, cfg: &Config) -> Result<(), WgetError> {
         .build()?;
 
     // ---- send request ----
-    let resp = client.get(url).send().await?;
+    let resp = client.get(url.clone()).send().await?;
     let status = resp.status();
     println!(
         "sending request, awaiting response... status {} {}",
@@ -94,27 +94,24 @@ async fn write_response_to_file(mut resp: reqwest::Response, path: &Path) -> Res
 
 /// Derive a filename from a URL per the M2 simplification:
 /// last non-empty path segment, percent-decoded; else `index.html`.
-pub fn derive_filename(raw_url: &str) -> String {
-    let parsed = match Url::parse(raw_url) {
-        Ok(u) => u,
-        Err(_) => return "index.html".to_string(),
-    };
-
-    let last_segment = parsed
+pub fn derive_filename(url: &Url) -> String {
+    let last_segment = url
         .path_segments()
-        .and_then(|segs| segs.rev().find(|s| !s.is_empty()).map(|s| s.to_string()));
+        .and_then(|segs| segs.rev().find(|s| !s.is_empty()))
+        .map(|s| percent_decode(s));
 
     let name = match last_segment {
-        Some(s) => percent_decode(&s),
+        Some(s) => s,
         None => return "index.html".to_string(),
     };
 
-    // Sanitize: forbid empty / traversal.
     let trimmed = name.trim();
+
     if trimmed.is_empty() || trimmed == "." || trimmed == ".." || trimmed.contains('/') {
-        return "index.html".to_string();
+        "index.html".to_string()
+    } else {
+        trimmed.to_string()
     }
-    trimmed.to_string()
 }
 
 /// Minimal percent-decoder: decodes `%XX` triplets into bytes, then
@@ -171,52 +168,51 @@ pub fn current_timestamp() -> String {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     // ---- derive_filename ----
 
     #[test]
     fn derive_filename_simple() {
-        assert_eq!(
-            derive_filename("https://example.com/path/file.zip"),
-            "file.zip"
-        );
+        let url = Url::parse("https://example.com/path/file.zip").unwrap();
+        assert_eq!(derive_filename(&url), "file.zip");
     }
 
     #[test]
     fn derive_filename_root_path() {
-        assert_eq!(derive_filename("https://example.com/"), "index.html");
+        let url = Url::parse("https://example.com/").unwrap();
+        assert_eq!(derive_filename(&url), "index.html");
     }
 
     #[test]
     fn derive_filename_empty_path() {
-        assert_eq!(derive_filename("https://example.com"), "index.html");
+        let url = Url::parse("https://example.com").unwrap();
+        assert_eq!(derive_filename(&url), "index.html");
     }
 
     #[test]
     fn derive_filename_trailing_slash_uses_last_segment() {
-        assert_eq!(derive_filename("https://example.com/dir/"), "dir");
+        let url = Url::parse("https://example.com/dir/").unwrap();
+        assert_eq!(derive_filename(&url), "dir");
     }
 
     #[test]
     fn derive_filename_percent_decoded() {
-        assert_eq!(
-            derive_filename("https://example.com/hello%20world.txt"),
-            "hello world.txt"
-        );
+        let url = Url::parse("https://example.com/hello%20world.txt").unwrap();
+        assert_eq!(derive_filename(&url), "hello world.txt");
     }
 
     #[test]
     fn derive_filename_invalid_url() {
-        assert_eq!(derive_filename("not a url"), "index.html");
+        let url = Url::parse("not a url").unwrap();
+        assert_eq!(derive_filename(&url), "index.html");
     }
 
     #[test]
     fn derive_filename_query_ignored() {
-        assert_eq!(
-            derive_filename("https://example.com/data.bin?x=1&y=2"),
-            "data.bin"
-        );
+        let url = Url::parse("https://example.com/data.bin?x=1&y=2").unwrap();
+        assert_eq!(derive_filename(&url), "data.bin");
     }
 
     // ---- format_content_size ----

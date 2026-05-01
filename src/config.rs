@@ -1,60 +1,99 @@
-use clap::Parser;
+use clap::{ArgGroup, Parser};
+use url::Url;
 
 use crate::error::WgetError;
 
 #[derive(Parser, Debug)]
-#[command(name = "wget", disable_help_flag = true, disable_version_flag = true)]
-pub struct Cli {
-    #[arg()]
-    pub urls: Vec<String>,
+#[command(name = "wget",  group(
+        ArgGroup::new("input")
+            .required(true)
+            .args(&["urls", "input_file"])
+    ),
+    version,
+    about = "A wget-like HTTP downloader written in Rust",
+    long_about = "Supports downloading files, mirroring websites, rate limiting, and streaming output.",
+    help_template = "\
+{name} {version}
+{about}
 
+USAGE:
+    {usage}
+
+ARGS:
+    {positionals}
+
+OPTIONS:
+    {options}
+"
+)]
+pub struct Cli {
+    /// URLs to download
+    #[arg()]
+    pub urls: Vec<Url>,
+
+    /// Output file name (e.g. hello.jpeg)
     #[arg(short = 'O', long = "output-document")]
     pub output_document: Option<String>,
 
+    /// Directory prefix where files are saved
     #[arg(short = 'P', long = "directory-prefix", default_value = ".")]
     pub directory_prefix: String,
 
+    /// File containing URLs (one per line)
     #[arg(short = 'i', long = "input-file")]
     pub input_file: Option<String>,
 
-    #[arg(short = 'B', long = "background")]
+    /// Run download in background mode
+    #[arg(short = 'B', long = "background", conflicts_with = "quiet")]
     pub background: bool,
 
-    #[arg(short = 'R', long = "reject", value_delimiter = ',')]
+    /// File extensions to reject (comma-separated)
+    #[arg(
+        short = 'R',
+        long = "reject",
+        value_delimiter = ',',
+        requires = "mirror"
+    )]
     pub reject: Vec<String>,
 
-    #[arg(short = 'X', long = "exclude-directories", value_delimiter = ',')]
+    /// Directories to exclude when mirroring (comma-separated)
+    #[arg(
+        short = 'X',
+        long = "exclude-directories",
+        value_delimiter = ',',
+        requires = "mirror"
+    )]
     pub exclude_directories: Vec<String>,
 
-    #[arg(long = "rate-limit")]
-    pub rate_limit: Option<String>,
+    /// Limit download rate (e.g. 500k, 2M)
+    #[arg(long = "rate-limit", value_parser = parse_rate)]
+    pub rate_limit: Option<u64>,
 
+    /// Enable mirror mode (recursive download)
     #[arg(long = "mirror")]
     pub mirror: bool,
 
-    #[arg(long = "convert-links")]
+    /// Convert links for offline browsing
+    #[arg(long = "convert-links", requires = "mirror")]
     pub convert_links: bool,
 
+    /// Request timeout in seconds
     #[arg(long = "timeout", default_value_t = 30)]
     pub timeout: u64,
 
+    /// Number of retry attempts
     #[arg(long = "tries", default_value_t = 3)]
     pub tries: u32,
 
-    #[arg(short = 'q', long = "quiet")]
+    /// Quiet mode (minimal output)
+    #[arg(short = 'q', long = "quiet", conflicts_with = "background")]
     pub quiet: bool,
-
-    #[arg(short = 'h', long = "help")]
-    pub help: bool,
-
-    #[arg(short = 'V', long = "version")]
-    pub version: bool,
 }
 
 #[derive(Debug)]
 #[allow(dead_code)] // fields wired up across later milestones
 pub struct Config {
-    pub urls: Vec<String>,
+    pub urls: Vec<Url>,
     pub output_document: Option<String>,
     pub directory_prefix: String,
     pub input_file: Option<String>,
@@ -67,18 +106,11 @@ pub struct Config {
     pub timeout: u64,
     pub tries: u32,
     pub quiet: bool,
-    pub show_help: bool,
-    pub show_version: bool,
 }
 
 impl Config {
     pub fn from_args() -> Result<Self, WgetError> {
         let cli = Cli::parse();
-
-        let rate_limit = match cli.rate_limit {
-            Some(ref s) => Some(parse_rate(s)?),
-            None => None,
-        };
 
         let cfg = Self {
             urls: cli.urls,
@@ -88,35 +120,16 @@ impl Config {
             background: cli.background,
             reject: cli.reject,
             exclude_directories: cli.exclude_directories,
-            rate_limit,
+            rate_limit: cli.rate_limit,
             mirror: cli.mirror,
             convert_links: cli.convert_links,
             timeout: cli.timeout,
             tries: cli.tries,
             quiet: cli.quiet,
-            show_help: cli.help,
-            show_version: cli.version,
         };
-
-        validate(&cfg)?;
 
         Ok(cfg)
     }
-}
-
-fn validate(cfg: &Config) -> Result<(), WgetError> {
-    // -O + -i with multiple URLs is caught at runtime after reading the file.
-    // -O + -i with exactly one URL is allowed.
-
-    if !cfg.mirror
-        && (!cfg.reject.is_empty() || !cfg.exclude_directories.is_empty() || cfg.convert_links)
-    {
-        return Err(WgetError::ParseError(
-            "Flags -R, -X, --convert-links require --mirror".into(),
-        ));
-    }
-
-    Ok(())
 }
 
 fn parse_rate(input: &str) -> Result<u64, WgetError> {
@@ -143,26 +156,6 @@ fn parse_rate(input: &str) -> Result<u64, WgetError> {
 mod tests {
     use super::*;
     use clap::Parser;
-
-    fn base_config() -> Config {
-        Config {
-            urls: vec![],
-            output_document: None,
-            directory_prefix: ".".into(),
-            input_file: None,
-            background: false,
-            reject: vec![],
-            exclude_directories: vec![],
-            rate_limit: None,
-            mirror: false,
-            convert_links: false,
-            timeout: 30,
-            tries: 3,
-            quiet: false,
-            show_help: false,
-            show_version: false,
-        }
-    }
 
     // -------- parse_rate --------
 
@@ -199,37 +192,6 @@ mod tests {
     #[test]
     fn parse_rate_bad_suffix_is_err() {
         assert!(parse_rate("100x").is_err());
-    }
-
-    // -------- validate --------
-
-    #[test]
-    fn validate_reject_without_mirror_errors() {
-        let mut cfg = base_config();
-        cfg.reject = vec!["gif".into()];
-        assert!(validate(&cfg).is_err());
-    }
-
-    #[test]
-    fn validate_exclude_dirs_without_mirror_errors() {
-        let mut cfg = base_config();
-        cfg.exclude_directories = vec!["/private".into()];
-        assert!(validate(&cfg).is_err());
-    }
-
-    #[test]
-    fn validate_convert_links_without_mirror_errors() {
-        let mut cfg = base_config();
-        cfg.convert_links = true;
-        assert!(validate(&cfg).is_err());
-    }
-
-    #[test]
-    fn validate_output_document_with_input_file_ok() {
-        let mut cfg = base_config();
-        cfg.output_document = Some("out.bin".into());
-        cfg.input_file = Some("urls.txt".into());
-        assert!(validate(&cfg).is_ok());
     }
 
     // -------- CLI parsing via try_parse_from --------
