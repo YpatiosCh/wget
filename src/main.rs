@@ -31,6 +31,6 @@ fn run() -> Result<(), WgetError> {
     }
 
     // Other modes land in later milestones.
-    println!("not yet implemented");
+    println!("{:#?}", config);
     Ok(())
 }
