@@ -1,3 +1,15 @@
-[workspace]
-members = ["wget", "wget-lib"]
-resolver = "2"
+[package]
+name = "wget"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "wget"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", features = ["stream", "rustls-tls"] }
+url = "2"
+chrono = { version = "0.4", features = ["clock"] }
