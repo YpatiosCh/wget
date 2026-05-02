@@ -104,13 +104,13 @@ impl Config {
     pub fn from_args() -> Result<Self, WgetError> {
         let cli = Cli::parse();
 
-        validate(&cli)?;
+        validate_structure(&cli)?;
 
-        transform_cli_to_config(&cli)
+        build_config(&cli)
     }
 }
 
-fn validate(cli: &Cli) -> Result<(), WgetError> {
+fn validate_structure(cli: &Cli) -> Result<(), WgetError> {
     // Input
     if cli.urls.is_empty() && cli.input_file.is_none() {
         return Err(WgetError::ParseError(
@@ -166,25 +166,14 @@ fn validate(cli: &Cli) -> Result<(), WgetError> {
         ));
     }
 
-    // Rate limit
-    if let Some(rate) = &cli.rate_limit {
-        let parsed = parse_rate(rate)?;
-
-        if parsed == 0 {
-            return Err(WgetError::ParseError(
-                "--rate-limit must be greater than 0".into(),
-            ));
-        }
-    }
-
     Ok(())
 }
 
-fn transform_cli_to_config(cli: &Cli) -> Result<Config, WgetError> {
+fn build_config(cli: &Cli) -> Result<Config, WgetError> {
     let mut urls = cli.urls.clone();
 
     if let Some(file) = &cli.input_file {
-        let file_urls = load_urls_from_file(file)?;
+        let file_urls = parse_urls_from_file(file)?;
         urls.extend(file_urls);
     }
 
@@ -193,16 +182,24 @@ fn transform_cli_to_config(cli: &Cli) -> Result<Config, WgetError> {
     }
 
     let rate_limit = match &cli.rate_limit {
-        Some(rate_str) => Some(parse_rate(rate_str)?),
+        Some(rate_str) => {
+            let parsed = parse_rate(rate_str)?;
+            if parsed == 0 {
+                return Err(WgetError::ParseError(
+                    "--rate-limit must be greater than 0".into(),
+                ));
+            }
+            Some(parsed)
+        }
         None => None,
     };
 
     let cfg = Config {
-        urls: urls,
+        urls,
         output_document: cli.output_document.clone(),
         directory_prefix: cli.directory_prefix.clone(),
         input_file: cli.input_file.clone(),
-        background: cli.background.clone(),
+        background: cli.background,
         reject: cli.reject.clone(),
         exclude_directories: cli.exclude_directories.clone(),
         rate_limit,
@@ -234,27 +231,14 @@ fn parse_rate(input: &str) -> Result<u64, WgetError> {
     Ok(number * multiplier)
 }
 
-pub fn load_urls_from_file<P: AsRef<Path>>(path: P) -> Result<Vec<Url>, WgetError> {
-    let file = File::open(&path).map_err(|e| {
-        WgetError::ParseError(format!(
-            "Failed to open input file '{}': {}",
-            path.as_ref().display(),
-            e
-        ))
-    })?;
+pub fn parse_urls_from_file<P: AsRef<Path>>(path: P) -> Result<Vec<Url>, WgetError> {
+    let file = File::open(&path).map_err(WgetError::Io)?;
 
     let reader = BufReader::new(file);
     let mut urls = Vec::new();
 
     for (line_number, line) in reader.lines().enumerate() {
-        let line = line.map_err(|e| {
-            WgetError::ParseError(format!(
-                "Error reading file '{}', line {}: {}",
-                path.as_ref().display(),
-                line_number + 1,
-                e
-            ))
-        })?;
+        let line = line.map_err(WgetError::Io)?;
 
         let trimmed = line.trim();
 
