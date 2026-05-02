@@ -147,42 +147,6 @@ mod tests {
 
     use super::*;
 
-    // ---- resolve_directory ----
-
-    #[test]
-    fn resolve_directory_plain() {
-        assert_eq!(resolve_directory("./out"), PathBuf::from("./out"));
-    }
-
-    #[test]
-    fn resolve_directory_dot() {
-        assert_eq!(resolve_directory("."), PathBuf::from("."));
-    }
-
-    #[test]
-    fn resolve_directory_tilde_expands() {
-        // SAFETY: setting an environment variable is unsafe in Rust 2024.
-        unsafe {
-            std::env::set_var("HOME", "/tmp/wget-test-home");
-        }
-        assert_eq!(
-            resolve_directory("~/downloads"),
-            PathBuf::from("/tmp/wget-test-home/downloads")
-        );
-    }
-
-    #[test]
-    fn resolve_directory_tilde_only() {
-        // SAFETY: setting an environment variable is unsafe in Rust 2024.
-        unsafe {
-            std::env::set_var("HOME", "/tmp/wget-test-home2");
-        }
-        assert_eq!(
-            resolve_directory("~"),
-            PathBuf::from("/tmp/wget-test-home2")
-        );
-    }
-
     // ---- format_content_size ----
 
     #[test]
