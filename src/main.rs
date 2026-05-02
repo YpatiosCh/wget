@@ -1,6 +1,9 @@
 mod config;
 mod downloader;
 mod error;
+mod filename;
+mod progress;
+mod rate_limiter;
 
 use config::Config;
 use error::WgetError;
