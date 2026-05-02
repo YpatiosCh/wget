@@ -4,30 +4,32 @@
 //! lines to stdout. Implements bonuses 1 (`Accept-Encoding: identity`) and
 //! 2 (`--timeout`).
 
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use reqwest::Client;
-use reqwest::header::{ACCEPT_ENCODING, CONTENT_LENGTH, HeaderMap, HeaderValue};
+use reqwest::header::{
+    ACCEPT_ENCODING, CONTENT_DISPOSITION, CONTENT_LENGTH, HeaderMap, HeaderValue,
+};
 use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
 use url::Url;
 
 use crate::config::Config;
 use crate::error::WgetError;
+use crate::filename::{derive_filename, resolve_directory};
+use crate::progress::ProgressBar;
+use crate::rate_limiter::RateLimiter;
 
 // Body streaming uses `reqwest::Response::chunk()` (async, returns
 // `Result<Option<Bytes>, Error>`) — no `Stream` adapter is needed, so we
 // avoid pulling in `tokio_stream` / `futures_util` (not in the locked
 // dependency set).
 
-/// Public entry point: download a single URL according to `cfg`.
-///
-/// On success prints the audit-spec output to stdout. On a non-success final
-/// HTTP status, returns `WgetError::HttpStatus` so the caller can render the
-/// stderr message and exit non-zero.
+/// Download a single URL according to `cfg`, printing the 6-line audit log
+/// to stdout and a live progress bar to stderr (TTY-gated).
 pub async fn download(url: &Url, cfg: &Config) -> Result<(), WgetError> {
-    // ---- start-line ----
     println!("start at {}", current_timestamp());
 
     // ---- build client ----
@@ -36,7 +38,7 @@ pub async fn download(url: &Url, cfg: &Config) -> Result<(), WgetError> {
 
     let client = Client::builder()
         .default_headers(headers)
-        .timeout(Duration::from_secs(cfg.timeout))
+        .connect_timeout(Duration::from_secs(cfg.timeout))
         .build()?;
 
     // ---- send request ----
@@ -64,12 +66,49 @@ pub async fn download(url: &Url, cfg: &Config) -> Result<(), WgetError> {
     println!("content size: {}", format_content_size(content_length));
 
     // ---- saving file path ----
-    let filename = derive_filename(url);
-    let path = PathBuf::from(&filename);
-    println!("saving file to: ./{}", filename);
+    let cd_header = resp
+        .headers()
+        .get(CONTENT_DISPOSITION)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
 
-    // ---- stream body to file ----
-    write_response_to_file(resp, &path).await?;
+    let source_filename = derive_filename(url, cd_header.as_deref());
+
+    let mut filename = match &cfg.output_document {
+        Some(file) => file.clone(),
+        None => source_filename.clone(),
+    };
+
+    if Path::new(&filename).extension().is_none()
+        && let Some(ext) = Path::new(&source_filename).extension()
+    {
+        filename.push('.');
+        filename.push_str(ext.to_str().unwrap());
+    }
+
+    let directory = resolve_directory(&cfg.directory_prefix);
+    tokio::fs::create_dir_all(&directory).await?;
+
+    let path: PathBuf = directory.join(&filename);
+    println!("saving file to: {}/{}", directory.display(), filename);
+
+    // ---- stream body to file with live progress on stderr ----
+    let show_progress = std::io::stderr().is_terminal() && !cfg.quiet && !cfg.background;
+    let mut pb = ProgressBar::new(filename.clone(), content_length, show_progress);
+
+    let mut resp = resp;
+    let mut file = File::create(&path).await?;
+    let mut limiter = match cfg.rate_limit {
+        Some(rate) => RateLimiter::new(rate),
+        None => RateLimiter::new(u64::MAX),
+    };
+    while let Some(chunk) = resp.chunk().await? {
+        file.write_all(&chunk).await?;
+        pb.update(chunk.len() as u64);
+        limiter.throttle(chunk.len() as u64).await;
+    }
+    file.flush().await?;
+    pb.finish();
 
     // ---- footer ----
     println!("Downloaded [{url}]");
@@ -78,71 +117,9 @@ pub async fn download(url: &Url, cfg: &Config) -> Result<(), WgetError> {
     Ok(())
 }
 
-/// Stream the response body chunk-by-chunk to `path`.
-async fn write_response_to_file(mut resp: reqwest::Response, path: &Path) -> Result<(), WgetError> {
-    let mut file = File::create(path).await?;
-    while let Some(chunk) = resp.chunk().await? {
-        file.write_all(&chunk).await?;
-    }
-    file.flush().await?;
-    Ok(())
-}
-
 // ---------------------------------------------------------------------------
 // Pure helpers (unit-tested below).
 // ---------------------------------------------------------------------------
-
-/// Derive a filename from a URL per the M2 simplification:
-/// last non-empty path segment, percent-decoded; else `index.html`.
-pub fn derive_filename(url: &Url) -> String {
-    let last_segment = url
-        .path_segments()
-        .and_then(|segs| segs.rev().find(|s| !s.is_empty()))
-        .map(|s| percent_decode(s));
-
-    let name = match last_segment {
-        Some(s) => s,
-        None => return "index.html".to_string(),
-    };
-
-    let trimmed = name.trim();
-
-    if trimmed.is_empty() || trimmed == "." || trimmed == ".." || trimmed.contains('/') {
-        "index.html".to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
-
-/// Minimal percent-decoder: decodes `%XX` triplets into bytes, then
-/// interprets the result as UTF-8 (replacing invalid sequences).
-fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(h), Some(l)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
-        {
-            out.push((h << 4) | l);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
 
 /// Format the `content size:` line value.
 /// `content size: <bytes> [~<X>MB]` when known, else `content size: unknown`.
@@ -150,7 +127,6 @@ pub fn format_content_size(len: Option<u64>) -> String {
     match len {
         Some(bytes) => {
             let mb = bytes as f64 / 1_000_000.0;
-            // Round to nearest integer MB; mirrors audit example "[~20MB]".
             format!("{} [~{}MB]", bytes, mb.round() as u64)
         }
         None => "unknown".to_string(),
@@ -171,48 +147,40 @@ mod tests {
 
     use super::*;
 
-    // ---- derive_filename ----
+    // ---- resolve_directory ----
 
     #[test]
-    fn derive_filename_simple() {
-        let url = Url::parse("https://example.com/path/file.zip").unwrap();
-        assert_eq!(derive_filename(&url), "file.zip");
+    fn resolve_directory_plain() {
+        assert_eq!(resolve_directory("./out"), PathBuf::from("./out"));
     }
 
     #[test]
-    fn derive_filename_root_path() {
-        let url = Url::parse("https://example.com/").unwrap();
-        assert_eq!(derive_filename(&url), "index.html");
+    fn resolve_directory_dot() {
+        assert_eq!(resolve_directory("."), PathBuf::from("."));
     }
 
     #[test]
-    fn derive_filename_empty_path() {
-        let url = Url::parse("https://example.com").unwrap();
-        assert_eq!(derive_filename(&url), "index.html");
+    fn resolve_directory_tilde_expands() {
+        // SAFETY: setting an environment variable is unsafe in Rust 2024.
+        unsafe {
+            std::env::set_var("HOME", "/tmp/wget-test-home");
+        }
+        assert_eq!(
+            resolve_directory("~/downloads"),
+            PathBuf::from("/tmp/wget-test-home/downloads")
+        );
     }
 
     #[test]
-    fn derive_filename_trailing_slash_uses_last_segment() {
-        let url = Url::parse("https://example.com/dir/").unwrap();
-        assert_eq!(derive_filename(&url), "dir");
-    }
-
-    #[test]
-    fn derive_filename_percent_decoded() {
-        let url = Url::parse("https://example.com/hello%20world.txt").unwrap();
-        assert_eq!(derive_filename(&url), "hello world.txt");
-    }
-
-    #[test]
-    fn derive_filename_invalid_url() {
-        let url = Url::parse("not a url").unwrap();
-        assert_eq!(derive_filename(&url), "index.html");
-    }
-
-    #[test]
-    fn derive_filename_query_ignored() {
-        let url = Url::parse("https://example.com/data.bin?x=1&y=2").unwrap();
-        assert_eq!(derive_filename(&url), "data.bin");
+    fn resolve_directory_tilde_only() {
+        // SAFETY: setting an environment variable is unsafe in Rust 2024.
+        unsafe {
+            std::env::set_var("HOME", "/tmp/wget-test-home2");
+        }
+        assert_eq!(
+            resolve_directory("~"),
+            PathBuf::from("/tmp/wget-test-home2")
+        );
     }
 
     // ---- format_content_size ----
@@ -224,7 +192,6 @@ mod tests {
 
     #[test]
     fn content_size_rounding() {
-        // 20_500_000 bytes ≈ 20.5 MB → rounds to 21
         assert_eq!(format_content_size(Some(20_500_000)), "20500000 [~21MB]");
     }
 
@@ -250,24 +217,11 @@ mod tests {
         assert_eq!(b[10], b' ');
         assert_eq!(b[13], b':');
         assert_eq!(b[16], b':');
-        // Each non-separator byte must be an ASCII digit.
         for (i, &c) in b.iter().enumerate() {
             if matches!(i, 4 | 7 | 10 | 13 | 16) {
                 continue;
             }
             assert!(c.is_ascii_digit(), "non-digit at {i} in {s}");
         }
-    }
-
-    // ---- percent_decode ----
-
-    #[test]
-    fn percent_decode_basic() {
-        assert_eq!(percent_decode("a%20b"), "a b");
-    }
-
-    #[test]
-    fn percent_decode_passthrough() {
-        assert_eq!(percent_decode("plain.txt"), "plain.txt");
     }
 }
