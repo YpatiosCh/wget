@@ -181,6 +181,12 @@ fn build_config(cli: &Cli) -> Result<Config, WgetError> {
         return Err(WgetError::ParseError("No URLs provided".into()));
     }
 
+    if cli.mirror && urls.len() != 1 {
+        return Err(WgetError::ParseError(
+            "--mirror requires exactly one URL".into(),
+        ));
+    }
+
     let rate_limit = match &cli.rate_limit {
         Some(rate_str) => {
             let parsed = parse_rate(rate_str)?;

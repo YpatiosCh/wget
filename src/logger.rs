@@ -9,6 +9,7 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 
 use crate::config::Config;
+use crate::consts::OUTPUT_FILENAME;
 use crate::error::WgetError;
 
 #[derive(Clone)]
@@ -17,8 +18,6 @@ enum LogDest {
     Quiet,
     File(Arc<Mutex<std::fs::File>>),
 }
-
-const OUTPUT_FILENAME: &str = "wget-log";
 
 /// Cloneable, thread-safe log sink.
 #[derive(Clone)]

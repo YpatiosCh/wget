@@ -9,17 +9,9 @@
 //! stdout from `downloader.rs`; the progress bar is the only stderr writer
 //! during a download, so the two streams never interleave on the same line.
 
+use crate::consts::{BAR_WIDTH, FILENAME_WIDTH, KIB, MIB, REFRESH_MS};
 use std::io::{self, Write};
 use std::time::Instant;
-
-/// Width of the visual bar region (inside the brackets).
-const BAR_WIDTH: usize = 25;
-/// Minimum interval between repaints (~10 Hz).
-const REFRESH_MS: u128 = 100;
-/// Maximum filename width before truncation with `…`.
-const FILENAME_WIDTH: usize = 15;
-const KIB: f64 = 1024.0;
-const MIB: f64 = 1024.0 * 1024.0;
 
 /// Mutable progress-bar state. One instance per download.
 pub struct ProgressBar {

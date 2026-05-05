@@ -1,12 +1,21 @@
 mod config;
+mod consts;
 mod downloader;
 mod error;
 mod filename;
+mod logger;
+mod mirror;
 mod progress;
 mod rate_limiter;
+mod scanner;
+
+use std::sync::Arc;
 
 use config::Config;
+use consts::MAX_INPUT_FILE_CONCURRENCY;
 use error::WgetError;
+use logger::Logger;
+use tokio::sync::Semaphore;
 
 fn main() {
     if let Err(e) = run() {
@@ -28,21 +37,29 @@ fn run() -> Result<(), WgetError> {
         .build()
         .map_err(WgetError::Io)?;
 
+    let log = Logger::from_config(&config)?;
+
     // Single-file download path: exactly one URL, no -i, no --mirror.
     if config.urls.len() == 1 && config.input_file.is_none() && !config.mirror {
         let url = config.urls[0].clone();
-        return rt.block_on(downloader::download(&url, &config));
+        return rt.block_on(downloader::download(&url, &config, log));
     }
 
-    // Multi-file download path: spawn one task per URL, run concurrently.
+    // Multi-file download path: spawn one task per URL, bounded by semaphore.
     if !config.mirror {
         let urls = config.urls.clone();
+        let sem = Arc::new(Semaphore::new(MAX_INPUT_FILE_CONCURRENCY));
         return rt.block_on(async {
             let handles: Vec<_> = urls
                 .into_iter()
                 .map(|url| {
                     let cfg = config.clone();
-                    tokio::spawn(async move { downloader::download(&url, &cfg).await })
+                    let log = log.clone();
+                    let sem = Arc::clone(&sem);
+                    tokio::spawn(async move {
+                        let _permit = sem.acquire_owned().await.unwrap();
+                        downloader::download(&url, &cfg, log).await
+                    })
                 })
                 .collect();
 
@@ -60,7 +77,9 @@ fn run() -> Result<(), WgetError> {
         });
     }
 
-    // Mirror mode lands in a later milestone.
-    println!("{:#?}", config);
     Ok(())
+    // Mirror mode: recursive same-host crawl from a single start URL validated in config build
+
+    // let start = config.urls[0].clone();
+    // rt.block_on(mirror::mirror(&start, &config))
 }
