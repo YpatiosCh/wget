@@ -19,6 +19,7 @@ use url::Url;
 use crate::config::Config;
 use crate::error::WgetError;
 use crate::filename::{derive_filename, resolve_directory};
+use crate::logger::Logger;
 use crate::progress::ProgressBar;
 use crate::rate_limiter::RateLimiter;
 
@@ -27,10 +28,13 @@ use crate::rate_limiter::RateLimiter;
 // avoid pulling in `tokio_stream` / `futures_util` (not in the locked
 // dependency set).
 
-/// Download a single URL according to `cfg`, printing the 6-line audit log
-/// to stdout and a live progress bar to stderr (TTY-gated).
-pub async fn download(url: &Url, cfg: &Config) -> Result<(), WgetError> {
-    println!("start at {}", current_timestamp());
+/// Download a single URL according to `cfg`.
+///
+/// All 6 audit log lines are written via `log` — either `println!` for normal
+/// mode or a file writer when `-B` (background) is active. The progress bar
+/// always goes to stderr and is TTY-gated independently.
+pub async fn download(url: &Url, cfg: &Config, log: Logger) -> Result<(), WgetError> {
+    log.write(&format!("start at {}", current_timestamp()));
 
     // ---- build client ----
     let mut headers = HeaderMap::new();
@@ -44,11 +48,11 @@ pub async fn download(url: &Url, cfg: &Config) -> Result<(), WgetError> {
     // ---- send request ----
     let resp = client.get(url.clone()).send().await?;
     let status = resp.status();
-    println!(
+    log.write(&format!(
         "sending request, awaiting response... status {} {}",
         status.as_u16(),
         status.canonical_reason().unwrap_or("")
-    );
+    ));
 
     if !status.is_success() {
         return Err(WgetError::HttpStatus(
@@ -63,7 +67,10 @@ pub async fn download(url: &Url, cfg: &Config) -> Result<(), WgetError> {
         .get(CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.parse::<u64>().ok());
-    println!("content size: {}", format_content_size(content_length));
+    log.write(&format!(
+        "content size: {}",
+        format_content_size(content_length)
+    ));
 
     // ---- saving file path ----
     let cd_header = resp
@@ -90,11 +97,15 @@ pub async fn download(url: &Url, cfg: &Config) -> Result<(), WgetError> {
     tokio::fs::create_dir_all(&directory).await?;
 
     let path: PathBuf = directory.join(&filename);
-    println!("saving file to: {}/{}", directory.display(), filename);
+    log.write(&format!(
+        "saving file to: {}/{}",
+        directory.display(),
+        filename
+    ));
 
     // ---- stream body to file with live progress on stderr ----
     let show_progress =
-        std::io::stderr().is_terminal() && !cfg.quiet && !cfg.background && cfg.urls.len() > 1;
+        std::io::stderr().is_terminal() && !cfg.quiet && !cfg.background && cfg.urls.len() == 1;
     let mut pb = ProgressBar::new(filename.clone(), content_length, show_progress);
 
     let mut resp = resp;
@@ -112,8 +123,8 @@ pub async fn download(url: &Url, cfg: &Config) -> Result<(), WgetError> {
     pb.finish();
 
     // ---- footer ----
-    println!("Downloaded [{url}]");
-    println!("finished at {}", current_timestamp());
+    log.write(&format!("Downloaded [{url}]"));
+    log.write(&format!("finished at {}", current_timestamp()));
 
     Ok(())
 }
