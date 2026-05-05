@@ -93,7 +93,8 @@ pub async fn download(url: &Url, cfg: &Config) -> Result<(), WgetError> {
     println!("saving file to: {}/{}", directory.display(), filename);
 
     // ---- stream body to file with live progress on stderr ----
-    let show_progress = std::io::stderr().is_terminal() && !cfg.quiet && !cfg.background;
+    let show_progress =
+        std::io::stderr().is_terminal() && !cfg.quiet && !cfg.background && cfg.urls.len() > 1;
     let mut pb = ProgressBar::new(filename.clone(), content_length, show_progress);
 
     let mut resp = resp;

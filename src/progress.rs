@@ -18,6 +18,8 @@ const BAR_WIDTH: usize = 25;
 const REFRESH_MS: u128 = 100;
 /// Maximum filename width before truncation with `…`.
 const FILENAME_WIDTH: usize = 15;
+const KIB: f64 = 1024.0;
+const MIB: f64 = 1024.0 * 1024.0;
 
 /// Mutable progress-bar state. One instance per download.
 pub struct ProgressBar {
@@ -114,15 +116,11 @@ impl ProgressBar {
             }
         };
 
+        let size = format_size(self.downloaded);
+        let speed = format_speed(speed);
+
         let line = format!(
-            "{name:<width$} {pct} [{bar}]   {size}  {speed}    {eta}",
-            name = name,
-            width = FILENAME_WIDTH,
-            pct = pct_field,
-            bar = bar,
-            size = format_size(self.downloaded),
-            speed = format_speed(speed),
-            eta = eta_field,
+            "{name:<FILENAME_WIDTH$} {pct_field} [{bar}]   {size}  {speed}     {eta_field}"
         );
 
         let mut stderr = io::stderr().lock();
@@ -152,8 +150,6 @@ impl ProgressBar {
 
 /// Format a byte count as `"X.YKiB"` (< 1 MiB) or `"X.YMiB"` (≥ 1 MiB).
 pub fn format_size(bytes: u64) -> String {
-    const KIB: f64 = 1024.0;
-    const MIB: f64 = 1024.0 * 1024.0;
     let b = bytes as f64;
     if b >= MIB {
         format!("{:.1}MiB", b / MIB)
@@ -164,8 +160,6 @@ pub fn format_size(bytes: u64) -> String {
 
 /// Format a bytes-per-second rate using the same scale as [`format_size`].
 pub fn format_speed(bps: f64) -> String {
-    const KIB: f64 = 1024.0;
-    const MIB: f64 = 1024.0 * 1024.0;
     if bps >= MIB {
         format!("{:.1}MiB/s", bps / MIB)
     } else {
@@ -219,7 +213,7 @@ fn render_unknown_bar(downloaded: u64, width: usize) -> String {
 }
 
 /// Truncate `name` to at most `max` chars, appending `…` when shortened.
-pub fn truncate_filename(name: &str, max: usize) -> String {
+fn truncate_filename(name: &str, max: usize) -> String {
     let chars: Vec<char> = name.chars().collect();
     if chars.len() <= max {
         return name.to_string();

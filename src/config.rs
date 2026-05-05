@@ -82,7 +82,7 @@ pub struct Cli {
     pub quiet: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 #[allow(dead_code)] // fields wired up across later milestones
 pub struct Config {
     pub urls: Vec<Url>,
