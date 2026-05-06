@@ -36,15 +36,35 @@ use crate::rate_limiter::RateLimiter;
 pub async fn download(url: &Url, cfg: &Config, log: Logger) -> Result<(), WgetError> {
     log.write(&format!("start at {}", current_timestamp()));
 
-    // ---- build client ----
     let mut headers = HeaderMap::new();
     headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
-
     let client = Client::builder()
         .default_headers(headers)
         .connect_timeout(Duration::from_secs(cfg.timeout))
         .build()?;
 
+    let mut last_err = WgetError::ParseError("no attempts made".into());
+    for attempt in 1..=cfg.tries {
+        match attempt_download(url, cfg, &log, &client).await {
+            Ok(()) => return Ok(()),
+            Err(e @ WgetError::HttpStatus(..)) => return Err(e),
+            Err(e) => {
+                if attempt < cfg.tries {
+                    eprintln!("attempt {attempt}/{} failed: {e}, retrying...", cfg.tries);
+                }
+                last_err = e;
+            }
+        }
+    }
+    Err(last_err)
+}
+
+async fn attempt_download(
+    url: &Url,
+    cfg: &Config,
+    log: &Logger,
+    client: &Client,
+) -> Result<(), WgetError> {
     // ---- send request ----
     let resp = client.get(url.clone()).send().await?;
     let status = resp.status();
