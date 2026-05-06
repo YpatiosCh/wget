@@ -12,74 +12,84 @@ use crate::error::WgetError;
 #[command(
     name = "wget",
     version,
-    about = "A wget-like HTTP downloader written in Rust",
-    long_about = "Supports downloading files, mirroring websites, rate limiting, and streaming output.",
+    about = "A fast, async HTTP downloader written in Rust",
+    after_help = "\
+EXAMPLES:
+    wget https://example.com/file.zip
+    wget -O output.zip https://example.com/file.zip
+    wget -P ~/downloads -i urls.txt
+    wget --mirror --convert-links https://example.com
+    wget --rate-limit 500k --tries 5 https://example.com/big.iso",
     help_template = "\
 {name} {version}
 {about}
 
-USAGE:
+\x1b[1;4mUSAGE\x1b[0m
     {usage}
 
-ARGS:
-    {positionals}
-
-OPTIONS:
-    {options}
+{all-args}
+{after-help}
 "
 )]
 pub struct Cli {
     /// URLs to download
-    #[arg()]
+    #[arg(value_name = "URL")]
     pub urls: Vec<Url>,
 
-    /// Output file name (e.g. hello.jpeg)
-    #[arg(short = 'O', long = "output-document")]
+    /// Save output to FILE instead of the derived filename
+    #[arg(short = 'O', long = "output-document", value_name = "FILE",
+          help_heading = "Download")]
     pub output_document: Option<String>,
 
-    /// Directory prefix where files are saved
-    #[arg(short = 'P', long = "directory-prefix", default_value = ".")]
+    /// Save files under DIR
+    #[arg(short = 'P', long = "directory-prefix", value_name = "DIR",
+          default_value = ".", help_heading = "Download")]
     pub directory_prefix: String,
 
-    /// File containing URLs (one per line)
-    #[arg(short = 'i', long = "input-file")]
-    pub input_file: Option<PathBuf>,
-
-    /// Run download in background mode
-    #[arg(short = 'B', long = "background")]
-    pub background: bool,
-
-    /// File extensions to reject (comma-separated)
-    #[arg(short = 'R', long = "reject", value_delimiter = ',')]
-    pub reject: Vec<String>,
-
-    /// Directories to exclude when mirroring (comma-separated)
-    #[arg(short = 'X', long = "exclude-directories", value_delimiter = ',')]
-    pub exclude_directories: Vec<String>,
-
-    /// Limit download rate (e.g. 500k, 2M)
-    #[arg(long = "rate-limit")]
+    /// Throttle download speed (e.g. 500k, 2M)
+    #[arg(long = "rate-limit", value_name = "RATE", help_heading = "Download")]
     pub rate_limit: Option<String>,
 
-    /// Enable mirror mode (recursive download)
-    #[arg(long = "mirror")]
-    pub mirror: bool,
-
-    /// Convert links for offline browsing
-    #[arg(long = "convert-links")]
-    pub convert_links: bool,
-
-    /// Request timeout in seconds
-    #[arg(long = "timeout", default_value_t = 30)]
+    /// Connection timeout in seconds
+    #[arg(long = "timeout", value_name = "SECS", default_value_t = 30,
+          help_heading = "Download")]
     pub timeout: u64,
 
-    /// Number of retry attempts
-    #[arg(long = "tries", default_value_t = 3)]
+    /// Retry attempts on transient failure
+    #[arg(long = "tries", value_name = "N", default_value_t = 3,
+          help_heading = "Download")]
     pub tries: u32,
 
-    /// Quiet mode (minimal output)
-    #[arg(short = 'q', long = "quiet")]
+    /// Read URLs from FILE, one per line (lines starting with # are ignored)
+    #[arg(short = 'i', long = "input-file", value_name = "FILE",
+          help_heading = "Input")]
+    pub input_file: Option<PathBuf>,
+
+    /// Suppress all progress and log output
+    #[arg(short = 'q', long = "quiet", help_heading = "Output")]
     pub quiet: bool,
+
+    /// Run in background and write log to 'wget-log'
+    #[arg(short = 'B', long = "background", help_heading = "Output")]
+    pub background: bool,
+
+    /// Recursively crawl and save the entire site (same host only)
+    #[arg(long = "mirror", help_heading = "Mirror")]
+    pub mirror: bool,
+
+    /// Rewrite saved links so the site works offline
+    #[arg(long = "convert-links", help_heading = "Mirror")]
+    pub convert_links: bool,
+
+    /// Skip files with these extensions, comma-separated (e.g. gif,jpg)
+    #[arg(short = 'R', long = "reject", value_name = "EXT,...",
+          value_delimiter = ',', help_heading = "Mirror")]
+    pub reject: Vec<String>,
+
+    /// Skip these URL path prefixes during crawl
+    #[arg(short = 'X', long = "exclude-directories", value_name = "DIR,...",
+          value_delimiter = ',', help_heading = "Mirror")]
+    pub exclude_directories: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
