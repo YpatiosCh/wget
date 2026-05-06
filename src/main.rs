@@ -39,8 +39,8 @@ fn run() -> Result<(), WgetError> {
 
     let log = Logger::from_config(&config)?;
 
-    // Single-file download path: exactly one URL, no -i, no --mirror.
-    if config.urls.len() == 1 && config.input_file.is_none() && !config.mirror {
+    // Single-file download path: exactly one URL no --mirror.
+    if config.urls.len() == 1 && !config.mirror {
         let url = config.urls[0].clone();
         return rt.block_on(downloader::download(&url, &config, log));
     }
