@@ -77,9 +77,7 @@ fn run() -> Result<(), WgetError> {
         });
     }
 
-    Ok(())
     // Mirror mode: recursive same-host crawl from a single start URL validated in config build
-
-    // let start = config.urls[0].clone();
-    // rt.block_on(mirror::mirror(&start, &config))
+    let start = config.urls[0].clone();
+    rt.block_on(mirror::mirror(&start, &config))
 }
